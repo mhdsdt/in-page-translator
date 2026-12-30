@@ -8,10 +8,36 @@ import { readPack } from './store';
 const PRIMARY_IDLE_MS = 180_000;
 const BURST_IDLE_MS = 45_000;
 const BUFFER_TTL_MS = 60_000;
+const WASM_PATH = 'bergamot/bergamot-translator-worker.wasm';
 
 interface CachedBuffers {
   buffers: ModelBuffers;
   timer: number;
+}
+
+let compiledWasm: Promise<WebAssembly.Module | undefined> | undefined;
+
+function sharedWasmModule(): Promise<WebAssembly.Module | undefined> {
+  compiledWasm ??= (async () => {
+    try {
+      const response = await fetch(WASM_PATH);
+      if (!response.ok) return undefined;
+      if (typeof WebAssembly.compileStreaming === 'function') {
+        try {
+          return await WebAssembly.compileStreaming(response);
+        } catch {
+          const fallback = await fetch(WASM_PATH);
+          if (!fallback.ok) return undefined;
+          return await WebAssembly.compile(await fallback.arrayBuffer());
+        }
+      }
+      return await WebAssembly.compile(await response.arrayBuffer());
+    } catch {
+      compiledWasm = undefined;
+      return undefined;
+    }
+  })();
+  return compiledWasm;
 }
 
 function poolLimit(): number {
@@ -46,7 +72,12 @@ class WorkerSlot {
   constructor(
     private readonly idleMs: number,
     private readonly acquire: (pack: Pack) => Promise<ModelBuffers | undefined>,
+    private readonly onLifecycleChange: () => void,
   ) {}
+
+  get alive(): boolean {
+    return Boolean(this.worker && !this.worker.closed);
+  }
 
   hasRoute(route: readonly Pack[]): boolean {
     return Boolean(
@@ -94,9 +125,10 @@ class WorkerSlot {
     if (this.worker && !this.worker.closed) return;
     this.retire();
     const worker = new BergamotWorker();
-    const init = worker.initialize();
+    const init = sharedWasmModule().then(mod => worker.initialize(mod));
     this.worker = worker;
     this.init = init;
+    this.onLifecycleChange();
     void init.catch(() => {
       if (this.worker === worker) this.retire();
     });
@@ -135,7 +167,8 @@ class WorkerSlot {
     const worker = this.worker ?? new BergamotWorker();
     if (!this.worker) {
       this.worker = worker;
-      this.init = worker.initialize();
+      this.init = sharedWasmModule().then(mod => worker.initialize(mod));
+      this.onLifecycleChange();
     }
     const [models] = await Promise.all([
       Promise.all(files),
@@ -163,12 +196,14 @@ class WorkerSlot {
   }
 
   private retire(): void {
+    const hadWorker = Boolean(this.worker);
     window.clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
     this.worker?.close();
     this.worker = undefined;
     this.init = undefined;
     this.loaded.clear();
+    if (hadWorker) this.onLifecycleChange();
   }
 }
 
@@ -176,12 +211,24 @@ export class Translator {
   private readonly packBuffers = new Map<string, CachedBuffers>();
   private readonly pendingReads = new Map<string, Promise<ModelBuffers | undefined>>();
   private readonly slots: WorkerSlot[];
+  private warm = false;
 
-  constructor() {
+  constructor(private readonly onWarmChange?: (warm: boolean) => void) {
     const count = poolLimit();
     this.slots = Array.from({ length: count }, (_, index) =>
-      new WorkerSlot(index === 0 ? PRIMARY_IDLE_MS : BURST_IDLE_MS, pack => this.acquireBuffers(pack)),
+      new WorkerSlot(
+        index === 0 ? PRIMARY_IDLE_MS : BURST_IDLE_MS,
+        pack => this.acquireBuffers(pack),
+        () => this.syncWarm(),
+      ),
     );
+  }
+
+  private syncWarm(): void {
+    const next = this.slots.some(slot => slot.alive);
+    if (next === this.warm) return;
+    this.warm = next;
+    this.onWarmChange?.(next);
   }
 
   maxConcurrency(route: readonly Pack[]): number {

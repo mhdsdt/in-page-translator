@@ -237,6 +237,7 @@ h2 {
 
 #progress {
   appearance: none;
+  -moz-appearance: none;
   width: 100%;
   height: 8px;
   overflow: hidden;
@@ -247,7 +248,8 @@ h2 {
 }
 
 #progress::-webkit-progress-bar { background: var(--border); }
-#progress::-webkit-progress-value { background: currentColor; transition: width .25s var(--ease); }
+#progress::-webkit-progress-value { background: currentColor; }
+#progress::-moz-progress-bar { appearance: none; -moz-appearance: none; background: currentColor; border-radius: 999px; }
 #cancel { justify-self: start; min-height: 36px; }
 
 .message {

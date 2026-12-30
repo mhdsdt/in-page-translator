@@ -90,7 +90,7 @@ export async function withExtension(
     browser = await chromium.connectOverCDP(await socket);
     const context = browser.contexts()[0]!;
     const page = context.pages()[0]!;
-    const { id } = await send<{ id: string }>('Extensions.loadUnpacked', { path: resolve('dist') });
+    const { id } = await send<{ id: string }>('Extensions.loadUnpacked', { path: resolve('dist/chrome') });
     const origin = 'http://127.0.0.1:' + bind.port;
     await run({
       page,

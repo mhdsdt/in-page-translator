@@ -6,6 +6,8 @@ test('normalizeLanguage canonicalizes scripts, regional variants, and special ca
   assert.equal(normalizeLanguage(undefined), undefined);
   assert.equal(normalizeLanguage(''), undefined);
   assert.equal(normalizeLanguage('not a valid tag !!!'), undefined);
+  assert.equal(normalizeLanguage('und'), undefined);
+  assert.equal(normalizeLanguage('und-Latn'), undefined);
 
   assert.equal(normalizeLanguage('en-US'), 'en');
   assert.equal(normalizeLanguage('fr-CA'), 'fr');

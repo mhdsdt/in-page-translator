@@ -1,6 +1,8 @@
 import { inputs, outputs } from '../shared/catalog';
 import { fillLanguages, pairName } from '../shared/languages';
-import { engineRequest, OfflineError, requestEngine } from '../shared/offline';
+import {
+  engineRequest, hasModelPermission, isEngineSender, OfflineError, requestEngine, requestModelPermission,
+} from '../shared/offline';
 import type { PackStatus } from '../shared/offline';
 import { derivePacksView } from './view';
 import type { InstalledPackView, RouteStepView } from './view';
@@ -44,6 +46,11 @@ let focusInstall = Number.isSafeInteger(returnTab) && returnTab > 0;
 let notice: { text: string; error: boolean } | undefined;
 let transferFocus = false;
 let readFailed = false;
+let modelPermission = true;
+let lastPackEpoch: string | undefined;
+let lastPackSeq = 0;
+
+void hasModelPermission().then(granted => { modelPermission = granted; });
 
 returnPage.hidden = !focusInstall;
 returnPage.addEventListener('click', async () => {
@@ -60,6 +67,18 @@ form.addEventListener('submit', event => {
   event.preventDefault();
   if (install.disabled) return;
   transferFocus = document.activeElement === install;
+  if (!modelPermission) {
+    void requestModelPermission().then(granted => {
+      modelPermission = granted;
+      if (!granted) {
+        notice = { text: 'Allow access to Mozilla’s model host to download language packs.', error: true };
+        render();
+        return;
+      }
+      void change(() => requestEngine({ type: 'packs-install', from: from.value, to: to.value }));
+    });
+    return;
+  }
   void change(() => requestEngine({ type: 'packs-install', from: from.value, to: to.value }));
 });
 cancel.addEventListener('click', () => {
@@ -69,13 +88,21 @@ cancel.addEventListener('click', () => {
 for (const select of [from, to]) select.addEventListener('change', render);
 window.addEventListener('focus', () => { void refresh(); });
 
+function applyState(next: PackStatus): void {
+  if (next.seq !== undefined) {
+    if (next.epoch === lastPackEpoch && next.seq < lastPackSeq) return;
+    lastPackEpoch = next.epoch;
+    lastPackSeq = next.seq;
+  }
+  state = next;
+  readFailed = false;
+}
+
 chrome.runtime.onMessage.addListener((msg: unknown, sender) => {
-  if (sender.id !== chrome.runtime.id || !msg || typeof msg !== 'object') return;
-  if (sender.url?.split('?')[0] !== chrome.runtime.getURL('offline.html')) return;
+  if (!isEngineSender(sender) || !msg || typeof msg !== 'object') return;
   const event = msg as { type?: string; status?: PackStatus };
   if (event.type === 'packs-updated' && event.status) {
-    state = event.status;
-    readFailed = false;
+    applyState(event.status);
     render();
   }
 });
@@ -90,8 +117,7 @@ function refresh(): Promise<void> {
 
 async function readState(): Promise<void> {
   try {
-    state = await engineRequest({ type: 'packs-state' });
-    readFailed = false;
+    applyState(await engineRequest({ type: 'packs-state' }));
   } catch {
     state = undefined;
     readFailed = true;

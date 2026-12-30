@@ -132,7 +132,7 @@ test('downloads missing packs directly in popup, supports cancel, and auto-trans
   await withFakePacks(async ({ page, serve, openPopup }) => {
     await page.goto(serve('/', '<html lang="de"><body><h1>Guten Morgen!</h1></body></html>'));
     const popup = await openPopup();
-    await expect.poll(popup.status).toBe('Download language pack to translate this page.');
+    await expect.poll(popup.status).toBe('Download language pack to translate.');
     expect(await popup.evaluate('document.querySelector("#action").textContent')).toContain('Download & translate');
 
     await installFake(popup);
@@ -174,7 +174,7 @@ test('downloads missing packs directly in popup, supports cancel, and auto-trans
     await expect.poll(popup.status).toContain('Downloading German → English');
     expect(await popup.evaluate('document.querySelector("#action").textContent')).toContain('Cancel download');
     await popup.click();
-    await expect.poll(popup.status).toBe('Download language pack to translate this page.');
+    await expect.poll(popup.status).toBe('Download language pack to translate.');
     await expect(page.locator('h1')).toHaveText('Guten Morgen!');
 
     await popup.click();

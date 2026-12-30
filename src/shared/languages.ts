@@ -5,6 +5,7 @@ export function normalizeLanguage(value: string | undefined): string | undefined
   try {
     const tag = value.trim();
     const locale = new Intl.Locale(tag);
+    if (locale.language === 'und') return undefined;
     // Intl.Locale canonicalizes tl/hbs/no to codes with different pack directions.
     const original = tag.split('-')[0]?.toLowerCase();
     if (original === 'tl' || original === 'hbs' || original === 'no') return original;

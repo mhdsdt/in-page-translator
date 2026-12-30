@@ -4,7 +4,7 @@ Read [ARCHITECTURE.md](ARCHITECTURE.md) for the module layer map and core invari
 
 ## Product Constraints & Non-Goals
 - **Strict `activeTab`-only permissions**: never add `<all_urls>`, `tabs`, or broad host permissions, and do not add cross-navigation auto-translation persistence. The only `host_permissions` entry is Mozilla’s pinned model bucket in `src/shared/model-source.json`.
-- **Zero runtime dependencies & zero frameworks**: keep `package.json` `dependencies` empty and stay within the `dist/` bundle budgets in `scripts/verify.mjs`.
+- **Zero runtime dependencies & zero frameworks**: keep `package.json` `dependencies` empty and stay within the `dist/chrome` and `dist/firefox` bundle budgets in `scripts/verify.mjs`.
 - **Manual releases only**: `.github/workflows/release.yml` runs strictly on `workflow_dispatch` (never auto-release on push). Version bumps must update `package.json`, `package-lock.json` (root and `packages[""]`), and `static/manifest.json` together.
 
 ## Code Style

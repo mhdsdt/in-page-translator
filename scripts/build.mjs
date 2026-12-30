@@ -1,39 +1,64 @@
 import { build } from 'esbuild';
-import { cp, readFile, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { TARGETS } from './targets.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
-const dist = new URL('../dist/', import.meta.url);
-const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+const distRoot = join(root, 'dist');
+const staticDir = join(root, 'static');
+const bergamotDir = join(root, 'node_modules', '@mkljczk', 'bergamot-translator', 'worker');
+const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+const baseManifest = JSON.parse(await readFile(join(staticDir, 'manifest.json'), 'utf8'));
 
-await rm(dist, { recursive: true, force: true });
-await build({
-  absWorkingDir: root,
-  entryPoints: {
-    page: 'src/page/index.ts',
-    popup: 'src/popup/index.ts',
-    background: 'src/offline/background.ts',
-    offline: 'src/offline/document.ts',
-    download: 'src/offline/download-worker.ts',
-    packs: 'src/packs/index.ts',
-  },
-  outdir: 'dist',
-  bundle: true,
-  minify: true,
-  format: 'iife',
-  target: 'chrome138',
-  legalComments: 'none',
-});
-await cp(new URL('../static/', import.meta.url), dist, {
-  recursive: true,
-  filter: source => !source.endsWith('/.DS_Store'),
-});
+const requested = process.argv.slice(2);
+const targetNames = requested.length ? requested : Object.keys(TARGETS);
+for (const name of targetNames) {
+  if (!(name in TARGETS)) {
+    console.error(`Unknown build target "${name}". Expected one of: ${Object.keys(TARGETS).join(', ')}`);
+    process.exit(1);
+  }
+}
 
-const manifestUrl = new URL('manifest.json', dist);
-const manifest = JSON.parse(await readFile(manifestUrl, 'utf8'));
-manifest.version = pkg.version;
-await writeFile(manifestUrl, JSON.stringify(manifest, null, 2) + '\n');
+if (!requested.length) {
+  await rm(distRoot, { recursive: true, force: true });
+}
 
-await cp(new URL('../LICENSE', import.meta.url), new URL('LICENSE', dist));
-await cp(new URL('../node_modules/@mkljczk/bergamot-translator/worker/', import.meta.url),
-  new URL('bergamot/', dist), { recursive: true });
+for (const name of targetNames) {
+  const target = TARGETS[name];
+  const { host } = target;
+  const outdir = join(distRoot, name);
+  await rm(outdir, { recursive: true, force: true });
+  await mkdir(outdir, { recursive: true });
+
+  await build({
+    absWorkingDir: root,
+    entryPoints: host.entryPoints,
+    outdir,
+    bundle: true,
+    minify: true,
+    format: 'iife',
+    target: target.esbuildTarget,
+    define: {
+      __ENGINE_SENDER_PATH__: JSON.stringify(host.engineSenderPath),
+    },
+    legalComments: 'none',
+  });
+
+  await cp(staticDir, outdir, {
+    recursive: true,
+    filter: source => {
+      if (source.endsWith('/.DS_Store')) return false;
+      const baseName = source.slice(staticDir.length + 1);
+      return !host.excludeStatic.has(baseName);
+    },
+  });
+
+  const manifest = target.manifest(baseManifest, pkg.version);
+  await writeFile(join(outdir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n');
+  await cp(join(root, 'LICENSE'), join(outdir, 'LICENSE'));
+  await cp(bergamotDir, join(outdir, 'bergamot'), {
+    recursive: true,
+    filter: source => !source.endsWith('/translator-worker.js'),
+  });
+}

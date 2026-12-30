@@ -220,3 +220,36 @@ test('applies dir="auto" for RTL targets, ref-counts shared containers, and rest
     await expect(page.locator('#explicit')).toHaveAttribute('dir', 'ltr');
   }, ['en:ar']);
 });
+
+test('only translates the selected option for large closed selects and updates on change', async () => {
+  const options = Array.from({ length: 120 }, (_, index) =>
+    `<option value="f${index}"${index === 0 ? ' selected' : ''}>Studienrichtung ${index}</option>`,
+  ).join('');
+  await withFakePacks(async ({ page, serve, openPopup }) => {
+    await page.goto(serve('/', `<!doctype html><html lang="de"><body>
+      <h1>Abschlüsse</h1>
+      <select id="huge">${options}</select>
+    </body></html>`));
+    const popup = await openPopup();
+    await prepare(popup);
+    await installFake(popup);
+    await popup.click();
+
+    await expect(page.locator('h1')).toHaveText('«Abschlüsse»');
+    await expect(page.locator('#huge option[value="f0"]')).toHaveText('«Studienrichtung 0»');
+    await expect(page.locator('#huge option[value="f50"]')).toHaveText('Studienrichtung 50');
+    const calls = await translationCalls(popup);
+    expect(calls).toEqual(expect.arrayContaining(['Abschlüsse', 'Studienrichtung 0']));
+    expect(calls.length).toBeLessThan(10);
+
+    await popup.close();
+    await page.locator('#huge').selectOption('f50');
+    await expect(page.locator('#huge option[value="f50"]')).toHaveText('«Studienrichtung 50»');
+
+    const reopened = await openPopup();
+    await expect.poll(reopened.status).toMatch(/^Translated to English/);
+    await reopened.click();
+    await expect(page.locator('#huge option[value="f0"]')).toHaveText('Studienrichtung 0');
+    await expect(page.locator('#huge option[value="f50"]')).toHaveText('Studienrichtung 50');
+  }, ['de:en']);
+});

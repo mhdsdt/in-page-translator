@@ -1,4 +1,4 @@
-import { isElement, isSkippedElement, isText, liveOnPage } from './surface';
+import { isElement, isSkippedElement, isSkippedSelectChild, isText, liveOnPage } from './surface';
 
 const NODES_PER_SLICE = 400;
 
@@ -50,7 +50,8 @@ export class DomScanner {
     const walker = this.document.createTreeWalker(
       root,
       NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT,
-      node => (isElement(node) && isSkippedElement(node)) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+      node => isElement(node) && (isSkippedElement(node) || isSkippedSelectChild(node))
+        ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
     );
     this.cursor = { root, walker };
   }

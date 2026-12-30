@@ -1,10 +1,13 @@
 import { inputs, outputs, routeFor } from '../shared/catalog';
 import { formatDownloadFailure } from '../shared/format';
 import { catalogLanguage, fillLanguages, normalizeLanguage } from '../shared/languages';
-import { engineRequest, OfflineError, requestEngine } from '../shared/offline';
+import {
+  detectTabLanguage, engineRequest, hasModelPermission, isEngineSender, OfflineError,
+  readSession, removeSession, requestEngine, requestModelPermission, writeSession,
+} from '../shared/offline';
 import type { PackStatus } from '../shared/offline';
-import { packSelectionKey } from '../shared/protocol';
-import type { PackSelection, PageRequest, PageState } from '../shared/protocol';
+import { packSelectionKey, sameDocument, tabMessageOptions } from '../shared/protocol';
+import type { DocumentRef, PackSelection, PageRequest, PageState } from '../shared/protocol';
 import { canStartPage, derivePopupView, needsPacksForRoute, resolveSource } from './view';
 import type { ActionKind, Tone } from './view';
 
@@ -33,7 +36,7 @@ const actionIcons: Record<ActionKind, string> = {
   restore: '#i-undo',
 };
 
-interface PageAddress { tabId: number; documentId: string }
+interface PageAddress extends DocumentRef { tabId: number }
 
 let address: PageAddress | undefined;
 let state: PageState | undefined;
@@ -50,6 +53,10 @@ let wasDownloading = false;
 let downloadError: string | undefined;
 let resumedSelection = false;
 let openingPacks = false;
+let modelPermission = true;
+let lastPackEpoch: string | undefined;
+let lastPackSeq = 0;
+let lastProgressWidth = '';
 
 source.add(new Option('Detect automatically', 'auto'));
 fillLanguages(source, inputs);
@@ -86,8 +93,10 @@ languagePacks.addEventListener('click', () => { void openPacks(); });
 chrome.runtime.onMessage.addListener((message: unknown, sender) => {
   if (sender.id !== chrome.runtime.id || !message || typeof message !== 'object') return;
   const msg = message as { type?: string; state?: PageState; status?: PackStatus };
-  if (msg.type === 'page-state' && msg.state &&
-    sender.tab?.id === address?.tabId && sender.documentId === address?.documentId) {
+  if (msg.type === 'page-state' && msg.state && address &&
+    sender.tab?.id === address.tabId &&
+    (address.documentId ? sender.documentId === address.documentId : sender.frameId === 0) &&
+    sameDocument({ documentId: sender.documentId, instanceId: msg.state.instanceId }, address)) {
     if (!canStartPage(msg.state) && packStatus?.download) {
       packStatus = { ...packStatus, download: undefined };
       wasDownloading = false;
@@ -95,8 +104,7 @@ chrome.runtime.onMessage.addListener((message: unknown, sender) => {
     }
     accept(msg.state);
     render();
-  } else if (msg.type === 'packs-updated' && msg.status &&
-    sender.url?.split('?')[0] === chrome.runtime.getURL('offline.html')) {
+  } else if (msg.type === 'packs-updated' && msg.status && isEngineSender(sender)) {
     applyPackStatus(msg.status);
     render();
   }
@@ -123,8 +131,13 @@ async function openPacks(): Promise<void> {
   if (target.value) url.searchParams.set('to', target.value);
   if (address) {
     url.searchParams.set('tab', String(address.tabId));
-    const packSelection: PackSelection = { documentId: address.documentId, source: sourceSelection, target: target.value };
-    await chrome.storage.session.set({ [packSelectionKey(address.tabId)]: packSelection }).catch(() => {});
+    const packSelection: PackSelection = {
+      documentId: address.documentId,
+      instanceId: address.instanceId,
+      source: sourceSelection,
+      target: target.value,
+    };
+    await writeSession(packSelectionKey(address.tabId), packSelection);
   }
   try {
     await chrome.tabs.create({ url: url.href });
@@ -154,6 +167,7 @@ void connect();
 
 async function connect(): Promise<void> {
   void refreshPacks();
+  void hasModelPermission().then(granted => { modelPermission = granted; });
   try {
     const [[tab], preferences] = await Promise.all([
       chrome.tabs.query({ active: true, currentWindow: true }),
@@ -173,22 +187,27 @@ async function connect(): Promise<void> {
     target.value = catalogLanguage(prefs.targetLanguage, outputs) ?? target.value;
     site.textContent = describePage(tab?.url);
     if (tab?.id === undefined || !/^(https?|file):/u.test(tab.url ?? '')) {
-      unavailable('Chrome restricts translation on this page. Try a web page in another tab.', 'off');
+      unavailable('This browser restricts translation on this page. Try a web page in another tab.', 'off');
       return;
     }
     const key = packSelectionKey(tab.id);
-    const [[injection], session] = await Promise.all([
+    const [[injection], selection] = await Promise.all([
       chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['page.js'] }),
-      chrome.storage.session.get<Record<string, PackSelection | undefined>>(key).catch(() => undefined),
+      readSession<PackSelection>(key),
     ]);
-    if (!injection?.documentId) throw new Error('Missing document ID');
-    address = { tabId: tab.id, documentId: injection.documentId };
-    state = await send({ type: 'status' });
-    const selection = session?.[key];
-    if (selection?.documentId === address.documentId && canStartPage(state)) {
+    const documentId = injection?.documentId;
+    const initial = await chrome.tabs.sendMessage(
+      tab.id,
+      { type: 'status' } satisfies PageRequest,
+      tabMessageOptions({ documentId }),
+    ) as PageState | undefined;
+    if (!initial || (!documentId && !initial.instanceId)) throw new Error('Missing document ID');
+    address = { tabId: tab.id, documentId, instanceId: initial.instanceId };
+    state = initial;
+    if (sameDocument(selection, address) && canStartPage(state)) {
       resumedSelection = true;
-      sourceSelection = inputs.includes(selection.source) ? selection.source : 'auto';
-      if (outputs.includes(selection.target)) target.value = selection.target;
+      sourceSelection = inputs.includes(selection!.source) ? selection!.source : 'auto';
+      if (outputs.includes(selection!.target)) target.value = selection!.target;
       if (state.phase === 'error') state = { ...state, phase: 'original', error: undefined };
     } else if (state.phase === 'error' && state.source && state.target) {
       sourceSelection = inputs.includes(state.source) ? state.source : 'auto';
@@ -196,11 +215,16 @@ async function connect(): Promise<void> {
     }
     render();
   } catch {
-    unavailable('Chrome couldn’t open this page for translation.', 'error');
+    unavailable('This browser couldn’t open this page for translation.', 'error');
   }
 }
 
 function applyPackStatus(packs: PackStatus): void {
+  if (packs.seq !== undefined) {
+    if (packs.epoch === lastPackEpoch && packs.seq < lastPackSeq) return;
+    lastPackEpoch = packs.epoch;
+    lastPackSeq = packs.seq;
+  }
   const finishedDownload = wasDownloading && !packs.download;
   packStatus = packs;
   installed = new Set(packs.installed);
@@ -244,9 +268,8 @@ function detectSource(page: PageState): void {
     render();
   };
   const timeout = window.setTimeout(finish, DETECT_LANGUAGE_TIMEOUT_MS);
-  void chrome.tabs.detectLanguage(address.tabId)
+  void detectTabLanguage(address.tabId)
     .then(code => { detected = normalizeLanguage(code); })
-    .catch(() => {})
     .finally(() => {
       window.clearTimeout(timeout);
       finish();
@@ -255,7 +278,8 @@ function detectSource(page: PageState): void {
 
 function send(request: PageRequest): Promise<PageState> {
   if (!address) throw new Error('No active document');
-  return chrome.tabs.sendMessage(address.tabId, request, { documentId: address.documentId });
+  const payload = address.instanceId ? { ...request, instanceId: address.instanceId } : request;
+  return chrome.tabs.sendMessage(address.tabId, payload, tabMessageOptions(address));
 }
 
 async function syncPageStatus(): Promise<void> {
@@ -291,12 +315,20 @@ async function submit(): Promise<void> {
   const route = from ? routeFor(from, desiredTarget) : [];
 
   if (starting && from && needsPacksForRoute(route, installed, state.error)) {
+    if (!modelPermission) {
+      modelPermission = await requestModelPermission();
+      if (!modelPermission) {
+        downloadError = 'Allow access to Mozilla’s model host to download language packs.';
+        render();
+        return;
+      }
+    }
     downloadError = undefined;
     sending = true;
     render();
     recordTarget(desiredTarget);
     if (resumedSelection) {
-      void chrome.storage.session.remove(packSelectionKey(address.tabId)).catch(() => {});
+      void removeSession(packSelectionKey(address.tabId));
       resumedSelection = false;
     }
     try {
@@ -308,6 +340,7 @@ async function submit(): Promise<void> {
         autoTranslate: {
           tabId: address.tabId,
           documentId: address.documentId,
+          instanceId: address.instanceId,
           source: from,
           target: desiredTarget,
         },
@@ -333,7 +366,7 @@ async function submit(): Promise<void> {
       : { type: 'restore' }));
     if (starting) {
       recordTarget(desiredTarget);
-      if (resumedSelection) void chrome.storage.session.remove(packSelectionKey(address.tabId)).catch(() => {});
+      if (resumedSelection) void removeSession(packSelectionKey(address.tabId));
       resumedSelection = false;
     }
   } catch {
@@ -374,26 +407,36 @@ function render(): void {
     sending,
   });
 
-  source.value = view.sourceValue;
-  target.value = view.targetValue;
+  if (source.value !== view.sourceValue) source.value = view.sourceValue;
+  if (target.value !== view.targetValue) target.value = view.targetValue;
   const automatic = source.options.item(0);
-  if (automatic) automatic.text = view.autoLabel;
-  source.disabled = target.disabled = view.selectsDisabled;
-  swap.disabled = !view.canSwap;
+  if (automatic && automatic.text !== view.autoLabel) automatic.text = view.autoLabel;
+  if (source.disabled !== view.selectsDisabled) source.disabled = view.selectsDisabled;
+  if (target.disabled !== view.selectsDisabled) target.disabled = view.selectsDisabled;
+  const swapDisabled = !view.canSwap;
+  if (swap.disabled !== swapDisabled) swap.disabled = swapDisabled;
 
-  action.disabled = view.actionDisabled;
+  if (action.disabled !== view.actionDisabled) action.disabled = view.actionDisabled;
   setAction(view.actionKind, view.actionLabel);
   updateStatus(view.statusText, view.tone);
 
-  panel.dataset.progress = String(view.progressDeterminate);
+  const determinate = String(view.progressDeterminate);
+  if (panel.dataset.progress !== determinate) panel.dataset.progress = determinate;
   if (view.progressDeterminate) {
-    meterFill.style.transform = 'scaleX(' + view.progressRatio + ')';
+    const width = (view.progressRatio * 100).toFixed(2) + '%';
+    if (lastProgressWidth !== width) {
+      lastProgressWidth = width;
+      meterFill.style.width = width;
+    }
+  } else if (lastProgressWidth) {
+    lastProgressWidth = '';
+    meterFill.style.width = '0%';
   }
 
-  readiness.hidden = view.readinessHidden;
+  if (readiness.hidden !== view.readinessHidden) readiness.hidden = view.readinessHidden;
   if (!view.readinessHidden) {
     if (readiness.textContent !== view.readinessText) readiness.textContent = view.readinessText;
-    readiness.dataset.tone = view.readinessTone;
+    if (readiness.dataset.tone !== view.readinessTone) readiness.dataset.tone = view.readinessTone;
   }
 
   if (view.warmPair) {
@@ -407,7 +450,7 @@ function render(): void {
 
 function updateStatus(message: string, tone: Tone): void {
   if (status.textContent !== message) status.textContent = message;
-  panel.dataset.tone = tone;
+  if (panel.dataset.tone !== tone) panel.dataset.tone = tone;
 }
 
 function setAction(kind: ActionKind, label: string): void {

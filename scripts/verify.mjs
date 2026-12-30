@@ -2,6 +2,7 @@ import { readdir, readFile, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
+import { TARGETS } from './targets.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const srcDir = join(root, 'src');
@@ -19,17 +20,18 @@ const FORBIDDEN_PERMISSIONS = new Set([
   '<all_urls>', 'tabs', 'webRequest', 'webRequestBlocking', 'cookies', 'history', 'bookmarks', 'management',
 ]);
 
-const BUNDLE_BUDGETS = {
-  'page.js': 42 * 1024,
-  'popup.js': 110 * 1024,
-  'packs.js': 110 * 1024,
-  'offline.js': 110 * 1024,
-  'background.js': 5 * 1024,
-  'download.js': 5 * 1024,
-  'theme.css': 10 * 1024,
-  'popup.css': 10 * 1024,
-  'packs.css': 12 * 1024,
-};
+const SHARED_REQUIRED_ASSETS = [
+  'download.js',
+  'page.js',
+  'packs.js',
+  'popup.js',
+  'LICENSE',
+  'MPL-2.0.txt',
+  'THIRD-PARTY-NOTICES.md',
+  'bergamot/translator-worker.js',
+  'bergamot/bergamot-translator-worker.js',
+  'bergamot/bergamot-translator-worker.wasm',
+];
 
 async function walk(dir) {
   const entries = await readdir(dir, { withFileTypes: true });
@@ -91,8 +93,9 @@ async function verifySourceModules(errors) {
       }
 
       if (layer === 'shared' && rel !== 'shared/offline.ts') {
-        if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'chrome') {
-          errors.push(`chrome.* access forbidden in pure shared module: src/${rel}`);
+        if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression) &&
+          (node.expression.text === 'chrome' || node.expression.text === 'browser')) {
+          errors.push(`${node.expression.text}.* access forbidden in pure shared module: src/${rel}`);
         }
       }
 
@@ -103,11 +106,61 @@ async function verifySourceModules(errors) {
   return sourceFiles.length;
 }
 
+async function verifyTargetDist(name, target, pkg, expectedHost, errors) {
+  const targetDir = join(distDir, name);
+  const label = `dist/${name}`;
+  const manifest = JSON.parse(await readFile(join(targetDir, 'manifest.json'), 'utf8'));
+
+  if (manifest.manifest_version !== 3) {
+    errors.push(`${label}/manifest.json must be Manifest V3`);
+  }
+  if (manifest.version !== pkg.version) {
+    errors.push(`Version drift: ${label}/manifest.json (${manifest.version}) !== package.json (${pkg.version})`);
+  }
+
+  for (const permission of manifest.permissions ?? []) {
+    if (FORBIDDEN_PERMISSIONS.has(permission)) {
+      errors.push(`Forbidden broad permission "${permission}" in ${label}/manifest.json`);
+    }
+  }
+  if (JSON.stringify(manifest.host_permissions) !== JSON.stringify([expectedHost])) {
+    errors.push(`Unexpected host_permissions in ${label}/manifest.json: ${JSON.stringify(manifest.host_permissions)} (expected [${expectedHost}])`);
+  }
+
+  target.verifyManifest(manifest, label, errors);
+
+  const requiredAssets = [
+    manifest.action?.default_popup,
+    manifest.options_ui?.page,
+    ...Object.values(manifest.icons ?? {}),
+    ...Object.values(manifest.action?.default_icon ?? {}),
+    ...SHARED_REQUIRED_ASSETS,
+    ...target.host.requiredAssets,
+  ];
+
+  for (const relPath of new Set(requiredAssets.filter(Boolean))) {
+    try {
+      await stat(join(targetDir, relPath));
+    } catch {
+      errors.push(`Missing required ${label} asset: ${relPath}`);
+    }
+  }
+
+  for (const file of await walk(targetDir)) {
+    const rel = relative(targetDir, file).replaceAll('\\', '/');
+    if (rel.endsWith('.DS_Store') || rel.endsWith('.map')) {
+      errors.push(`Unexpected stray file in ${label}/: ${rel}`);
+    }
+    if (target.host.forbiddenAssets.has(rel)) {
+      errors.push(`Unexpected host-incompatible asset in ${label}/: ${rel}`);
+    }
+  }
+}
+
 async function verifyManifestAndDist(errors) {
   const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   const pkgLock = JSON.parse(await readFile(join(root, 'package-lock.json'), 'utf8'));
   const staticManifest = JSON.parse(await readFile(join(root, 'static', 'manifest.json'), 'utf8'));
-  const distManifest = JSON.parse(await readFile(join(distDir, 'manifest.json'), 'utf8'));
   const modelSource = JSON.parse(await readFile(join(root, 'src', 'shared', 'model-source.json'), 'utf8'));
 
   if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
@@ -122,53 +175,19 @@ async function verifyManifestAndDist(errors) {
   if (staticManifest.version !== pkg.version) {
     errors.push(`Version drift: static/manifest.json (${staticManifest.version}) !== package.json (${pkg.version})`);
   }
-  if (distManifest.version !== pkg.version) {
-    errors.push(`Version drift: dist/manifest.json (${distManifest.version}) !== package.json (${pkg.version})`);
-  }
 
-  for (const permission of distManifest.permissions ?? []) {
-    if (FORBIDDEN_PERMISSIONS.has(permission)) {
-      errors.push(`Forbidden broad permission "${permission}" in manifest.json`);
-    }
-  }
   const expectedHost = modelSource + '*';
-  if (JSON.stringify(distManifest.host_permissions) !== JSON.stringify([expectedHost])) {
-    errors.push(`Unexpected host_permissions: ${JSON.stringify(distManifest.host_permissions)} (expected [${expectedHost}])`);
-  }
-
-  const referencedFiles = [
-    distManifest.background?.service_worker,
-    distManifest.action?.default_popup,
-    distManifest.options_ui?.page,
-    ...Object.values(distManifest.icons ?? {}),
-    ...Object.values(distManifest.action?.default_icon ?? {}),
-    'offline.html',
-    'offline.js',
-    'download.js',
-    'page.js',
-    'packs.js',
-    'popup.js',
-    'LICENSE',
-    'MPL-2.0.txt',
-    'THIRD-PARTY-NOTICES.md',
-    'bergamot/translator-worker.js',
-    'bergamot/bergamot-translator-worker.js',
-    'bergamot/bergamot-translator-worker.wasm',
-  ].filter(Boolean);
-
-  for (const relPath of new Set(referencedFiles)) {
-    try {
-      await stat(join(distDir, relPath));
-    } catch {
-      errors.push(`Missing required dist asset: ${relPath}`);
+  for (const permission of staticManifest.permissions ?? []) {
+    if (FORBIDDEN_PERMISSIONS.has(permission)) {
+      errors.push(`Forbidden broad permission "${permission}" in static/manifest.json`);
     }
   }
+  if (JSON.stringify(staticManifest.host_permissions) !== JSON.stringify([expectedHost])) {
+    errors.push(`Unexpected host_permissions in static/manifest.json: ${JSON.stringify(staticManifest.host_permissions)}`);
+  }
 
-  for (const file of await walk(distDir)) {
-    const rel = relative(distDir, file);
-    if (rel.endsWith('.DS_Store') || rel.endsWith('.map')) {
-      errors.push(`Unexpected stray file in dist/: ${rel}`);
-    }
+  for (const [name, target] of Object.entries(TARGETS)) {
+    await verifyTargetDist(name, target, pkg, expectedHost, errors);
   }
 }
 
@@ -198,13 +217,16 @@ async function verifyCatalog(errors) {
 
 async function verifyBundleBudgets(errors) {
   const sizeReport = [];
-  for (const [file, budget] of Object.entries(BUNDLE_BUDGETS)) {
-    const info = await stat(join(distDir, file));
-    const kb = (info.size / 1024).toFixed(1);
-    const maxKb = (budget / 1024).toFixed(1);
-    sizeReport.push(`  ${file.padEnd(16)} ${kb.padStart(6)} KiB / ${maxKb.padStart(5)} KiB`);
-    if (info.size > budget) {
-      errors.push(`Bundle size budget exceeded for dist/${file}: ${kb} KiB > ${maxKb} KiB`);
+  for (const [name, target] of Object.entries(TARGETS)) {
+    sizeReport.push(`  [${name}]`);
+    for (const [file, budget] of Object.entries(target.host.budgets)) {
+      const info = await stat(join(distDir, name, file));
+      const kb = (info.size / 1024).toFixed(1);
+      const maxKb = (budget / 1024).toFixed(1);
+      sizeReport.push(`    ${file.padEnd(16)} ${kb.padStart(6)} KiB / ${maxKb.padStart(5)} KiB`);
+      if (info.size > budget) {
+        errors.push(`Bundle size budget exceeded for dist/${name}/${file}: ${kb} KiB > ${maxKb} KiB`);
+      }
     }
   }
   return sizeReport;
@@ -221,5 +243,5 @@ if (errors.length) {
   process.exit(1);
 }
 
-console.log(`Verified ${sourceCount} source modules, ${packCount} catalog packs, manifest invariants, and bundle budgets:`);
+console.log(`Verified ${sourceCount} source modules, ${packCount} catalog packs, ${Object.keys(TARGETS).join(' & ')} targets, and bundle budgets:`);
 console.log(sizeReport.join('\n'));

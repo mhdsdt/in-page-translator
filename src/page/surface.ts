@@ -17,6 +17,19 @@ const TEXT_ATTRIBUTE_SET = new Set<string>(textAttributes);
 const SKIP_TAGS = new Set([
   'head', 'script', 'style', 'noscript', 'template', 'code', 'pre', 'kbd', 'samp',
 ]);
+export const MAX_EAGER_SELECT_OPTIONS = 32;
+
+export function isLargeClosedSelect(select: HTMLSelectElement): boolean {
+  return !select.multiple && select.size <= 1 && select.options.length > MAX_EAGER_SELECT_OPTIONS;
+}
+
+export function isSkippedSelectChild(element: Element): boolean {
+  const tag = element.localName;
+  if (tag !== 'option' && tag !== 'optgroup') return false;
+  if (tag === 'option' && (element as HTMLOptionElement).selected) return false;
+  const select = element.closest('select');
+  return Boolean(select && isLargeClosedSelect(select));
+}
 
 export function isElement(node: Node): node is Element {
   return node.nodeType === Node.ELEMENT_NODE;
@@ -174,12 +187,15 @@ export function fieldsOf(node: Node, includePseudo = false): readonly Field[] {
 
 export function fieldAllowed(node: Target, field: Field): boolean {
   if (field === 'value') return isElement(node) && isTranslatableButtonInput(node);
+  if (field === 'label' && isElement(node) && isSkippedSelectChild(node)) return false;
   if (field !== 'text') return true;
   if (!isText(node)) return false;
   const parent = node.parentElement;
   if (parent?.closest('textarea')) return false;
   const option = parent?.closest('option');
-  if (option && (!option.hasAttribute('value') || !option.closest('select'))) return false;
+  if (option && (!option.hasAttribute('value') || !option.closest('select') || isSkippedSelectChild(option))) {
+    return false;
+  }
   return true;
 }
 

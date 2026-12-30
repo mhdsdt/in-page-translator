@@ -288,7 +288,7 @@ async function runBenchmark() {
 
   try {
     await stderrPromise;
-    const { id: extId } = await send('Extensions.loadUnpacked', { path: resolve(root, 'dist') });
+    const { id: extId } = await send('Extensions.loadUnpacked', { path: resolve(root, 'dist', 'chrome') });
 
     const { targetId: seedTargetId } = await send('Target.createTarget', {
       url: `chrome-extension://${extId}/MPL-2.0.txt`,

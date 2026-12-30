@@ -47,7 +47,7 @@ const errors: Record<PageError, string> = {
   'language-unknown': 'Choose the page’s original language in From.',
   'same-language': 'Choose a different language in To.',
   'unsupported-pair': 'No language packs are available for this pair.',
-  'missing-packs': 'Download language pack to translate this page.',
+  'missing-packs': 'Download language pack to translate.',
   'engine-unavailable': 'The local translator couldn’t start. Try again.',
   'translation-failed': 'Couldn’t translate the visible text. Show original and try again.',
   'no-text': 'No text in view yet. Scroll to translate more.',

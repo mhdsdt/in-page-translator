@@ -1,13 +1,11 @@
 {
   "manifest_version": 3,
   "name": "In-Page Translator",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "description": "Translate web pages in place with on-device translation.",
-  "minimum_chrome_version": "138",
-  "permissions": ["activeTab", "scripting", "storage", "offscreen"],
+  "permissions": ["activeTab", "scripting", "storage"],
   "host_permissions": ["https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/*"],
   "options_ui": { "page": "packs.html", "open_in_tab": true },
-  "background": { "service_worker": "background.js" },
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; connect-src 'self' https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/"
   },

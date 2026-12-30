@@ -8,8 +8,8 @@ import type { Counts } from './patches';
 import { SurfaceTracker } from './roots';
 import { DomScanner } from './scanner';
 import {
-  eligible, fieldAllowed, fieldsOf, hasTranslatableDataAttribute, isElement, isText,
-  isTranslatableButtonInput, liveOnPage, readField,
+  eligible, fieldAllowed, fieldsOf, hasTranslatableDataAttribute, isElement, isLargeClosedSelect,
+  isSkippedSelectChild, isText, isTranslatableButtonInput, liveOnPage, readField,
 } from './surface';
 import type { Field, Target } from './surface';
 import { Viewport } from './viewport';
@@ -65,7 +65,21 @@ export class PageSession {
       document,
       signal,
       records => this.onChanges(records),
-      (root, lifetime) => this.viewport.listen(root, lifetime),
+      (root, lifetime) => {
+        this.viewport.listen(root, lifetime);
+        root.addEventListener('change', event => {
+          const target = event.target;
+          if (!isElement(target as Node) || (target as Element).localName !== 'select') return;
+          const select = target as HTMLSelectElement;
+          if (!isLargeClosedSelect(select)) return;
+          const selected = select.options[select.selectedIndex];
+          if (selected) {
+            this.needsIdleReport = true;
+            this.scanner.enqueue(selected);
+            this.schedule();
+          }
+        }, { capture: true, passive: true, signal: lifetime });
+      },
       root => {
         this.needsIdleReport = true;
         this.scanner.enqueue(root);
@@ -177,6 +191,7 @@ export class PageSession {
           changed = true;
         }
         for (const node of record.addedNodes) {
+          if (isElement(node) && isSkippedSelectChild(node)) continue;
           this.scanner.enqueue(node);
           changed = true;
         }

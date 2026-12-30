@@ -13,7 +13,7 @@ test('installs verified Mozilla packs directly in popup, reuses them offline, pi
     </body></html>`));
 
     const original = await openPopup();
-    await expect.poll(original.status).toBe('Download language pack to translate this page.');
+    await expect.poll(original.status).toBe('Download language pack to translate.');
     await original.choose('source', 'de');
     expect(await original.evaluate('document.querySelector("#action").textContent')).toContain('Download & translate');
     await original.click();
@@ -90,7 +90,7 @@ test('installs verified Mozilla packs directly in popup, reuses them offline, pi
 
     await page.bringToFront();
     const afterRemoval = await openPopup();
-    await expect.poll(afterRemoval.status).toBe('Download language pack to translate this page.');
+    await expect.poll(afterRemoval.status).toBe('Download language pack to translate.');
   }, process.env.PACKS_BROWSER_BIN, ['--disable-component-update']);
 });
 

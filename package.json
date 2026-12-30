@@ -1,6 +1,6 @@
 {
   "name": "in-page-translator",
-  "version": "1.5.2",
+  "version": "1.6.0",
   "private": true,
   "type": "module",
   "description": "Translate the page you're reading on-device.",
@@ -10,6 +10,8 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:chrome": "node scripts/build.mjs chrome",
+    "build:firefox": "node scripts/build.mjs firefox",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.tests.json --noEmit",
     "verify": "node scripts/verify.mjs",
     "test:unit": "node scripts/run-unit-tests.mjs",

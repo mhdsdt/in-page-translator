@@ -1,3 +1,6 @@
+import source from './model-source.json' with { type: 'json' };
+import type { DocumentRef } from './protocol';
+
 export const MAX_TRANSLATION_CHARS = 1_200;
 
 export interface Pair { from: string; to: string }
@@ -7,9 +10,8 @@ export interface TranslateItem {
   html?: boolean;
 }
 
-export interface AutoTranslateTarget {
+export interface AutoTranslateTarget extends DocumentRef {
   tabId: number;
-  documentId: string;
   source: string;
   target: string;
 }
@@ -42,6 +44,8 @@ export interface PackStatus {
   installed: string[];
   download?: DownloadStatus;
   failure?: { pack: string; error: PackError };
+  epoch?: string;
+  seq?: number;
 }
 
 interface Calls {
@@ -53,7 +57,7 @@ interface Calls {
   'packs-cancel': { request: object; result: void };
   'packs-remove': { request: { id: string }; result: void };
   'shortcut-translate': {
-    request: { tabId: number; documentId: string; rawSource?: string; rawTarget?: string };
+    request: DocumentRef & { tabId: number; rawSource?: string; rawTarget?: string };
     result: void;
   };
   'auto-translate-ready': { request: { target: AutoTranslateTarget }; result: void };
@@ -119,6 +123,47 @@ export async function engineRequest<Message extends EngineRequest>(
 ): Promise<Calls[Message['type']]['result']> {
   await requestEngine({ type: 'engine-open' }, options);
   return requestEngine(message, options);
+}
+
+declare const __ENGINE_SENDER_PATH__: string | undefined;
+
+export function isEngineSender(
+  sender: chrome.runtime.MessageSender,
+  senderPath = typeof __ENGINE_SENDER_PATH__ === 'string' ? __ENGINE_SENDER_PATH__ : undefined,
+): boolean {
+  if (sender.id !== chrome.runtime.id || sender.tab || !senderPath) return false;
+  return sender.url?.split('?')[0] === chrome.runtime.getURL(senderPath);
+}
+
+export async function hasModelPermission(): Promise<boolean> {
+  if (!chrome.permissions?.contains) return true;
+  return chrome.permissions.contains({ origins: [source + '*'] }).catch(() => true);
+}
+
+export async function requestModelPermission(): Promise<boolean> {
+  if (!chrome.permissions?.request) return true;
+  return chrome.permissions.request({ origins: [source + '*'] }).catch(() => false);
+}
+
+export async function readSession<T>(key: string): Promise<T | undefined> {
+  if (!chrome.storage?.session?.get) return undefined;
+  const values = await chrome.storage.session.get<Record<string, T | undefined>>(key).catch(() => undefined);
+  return values?.[key];
+}
+
+export async function writeSession(key: string, value: unknown): Promise<void> {
+  if (!chrome.storage?.session?.set) return;
+  await chrome.storage.session.set({ [key]: value }).catch(() => {});
+}
+
+export async function removeSession(key: string): Promise<void> {
+  if (!chrome.storage?.session?.remove) return;
+  await chrome.storage.session.remove(key).catch(() => {});
+}
+
+export async function detectTabLanguage(tabId: number): Promise<string | undefined> {
+  if (!chrome.tabs?.detectLanguage) return undefined;
+  return chrome.tabs.detectLanguage(tabId).catch(() => undefined);
 }
 
 function raceSignal<T>(promise: Promise<T>, signal?: AbortSignal, timeoutMs?: number): Promise<T> {

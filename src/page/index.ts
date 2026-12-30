@@ -19,6 +19,7 @@ if (!scope.inPageTranslatorInstalled) {
 }
 
 function install(): void {
+  const instanceId = crypto.randomUUID();
   let state: PageState = { phase: 'original', updated: 0, failed: 0 };
   let active: ActiveRun | undefined;
 
@@ -26,8 +27,8 @@ function install(): void {
   const snapshot = (): PageState => {
     const blockedFrames = active?.session?.blockedFrameCount() ?? 0;
     return blockedFrames
-      ? { ...state, declared: declared(), blockedFrames }
-      : { ...state, declared: declared() };
+      ? { ...state, declared: declared(), blockedFrames, instanceId }
+      : { ...state, declared: declared(), instanceId };
   };
   const notify = () => {
     const event: PageEvent = { type: 'page-state', state: snapshot() };
@@ -108,6 +109,7 @@ function install(): void {
 
   chrome.runtime.onMessage.addListener((request: PageRequest, sender, reply) => {
     if (sender.id !== chrome.runtime.id || sender.tab) return;
+    if (request.instanceId && request.instanceId !== instanceId) return;
     if (request.type === 'start') {
       void start(request.source, request.target);
     } else if (request.type === 'restore') {

@@ -33,8 +33,16 @@ export class BergamotWorker {
     return this.isClosed;
   }
 
-  initialize(): Promise<void> {
-    return this.call('initialize', [{ cacheSize: CACHE_SIZE }], [], LOAD_TIMEOUT_MS);
+  async initialize(wasmModule?: WebAssembly.Module): Promise<void> {
+    if (wasmModule) {
+      try {
+        await this.call('initialize', [{ cacheSize: CACHE_SIZE, wasmModule }], [], LOAD_TIMEOUT_MS);
+        return;
+      } catch (error) {
+        if (this.isClosed || !(error instanceof DOMException && error.name === 'DataCloneError')) throw error;
+      }
+    }
+    await this.call('initialize', [{ cacheSize: CACHE_SIZE }], [], LOAD_TIMEOUT_MS);
   }
 
   loadModel(pair: Pair, buffers: ModelBuffers): Promise<void> {
@@ -83,8 +91,15 @@ export class BergamotWorker {
       });
       try {
         this.worker.postMessage({ id, name, args }, transfer);
-      } catch {
-        this.close();
+      } catch (error) {
+        window.clearTimeout(deadline);
+        this.pending.delete(id);
+        if (error instanceof DOMException && error.name === 'DataCloneError') {
+          reject(error);
+        } else {
+          this.close();
+          reject(new Error('Translation worker stopped'));
+        }
       }
     });
   }

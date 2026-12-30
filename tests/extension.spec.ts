@@ -163,7 +163,7 @@ test('shows an actionable status for restricted pages', async () => {
   await withExtension(async ({ page, openPopup }) => {
     await page.goto('chrome://version/');
     const popup = await openPopup();
-    await expect.poll(popup.status).toContain('Chrome restricts translation');
+    await expect.poll(popup.status).toContain('restricts translation');
     expect(await popup.evaluate('document.querySelector("#action").disabled')).toBe(true);
   });
 });

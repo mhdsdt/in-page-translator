@@ -213,7 +213,10 @@ export class Viewport {
           continue;
         }
         this.forget(target);
-        this.onSeen(target, inViewport);
+        const unselectedOption = viaSelect && !(isText(target)
+          ? target.parentElement?.closest('option')?.selected
+          : target.localName === 'option' && (target as HTMLOptionElement).selected);
+        this.onSeen(target, inViewport && !unselectedOption);
       }
       if (hasDeferred && group.size) this.deferred.add(element);
     }

@@ -24,17 +24,22 @@ async function download({ assets }: DownloadRequest): Promise<void> {
   resetDeadline();
   let received = 0;
   let reported = 0;
+  let lastReportAt = 0;
   try {
     const [model, shortlist, ...vocabs] = await Promise.all(assets.map(asset =>
       fetchAsset(asset, controller.signal, bytes => {
         received += bytes;
         if (received - reported < 128 * 1024) return;
+        const now = performance.now();
+        if (now - lastReportAt < 80) return;
         reported = received;
+        lastReportAt = now;
         resetDeadline();
         worker.postMessage({ type: 'progress', received });
       }),
     ));
     if (!model || !shortlist || !vocabs.length) throw new Error('Incomplete model pack');
+    if (received > reported) worker.postMessage({ type: 'progress', received });
     worker.postMessage({ type: 'complete', buffers: { model, shortlist, vocabs } },
       [model, shortlist, ...vocabs]);
   } finally {

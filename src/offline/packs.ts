@@ -24,6 +24,8 @@ export class Packs {
   private active?: Download;
   private removing = false;
   private failure?: PackStatus['failure'];
+  private readonly epoch = crypto.randomUUID();
+  private sequence = 0;
 
   constructor(private readonly hooks: PackHooks = {}) {}
 
@@ -104,6 +106,8 @@ export class Packs {
       installed: [...this.installedCache],
       download: this.active ? { ...this.active.state } : undefined,
       failure: this.failure,
+      epoch: this.epoch,
+      seq: ++this.sequence,
     };
   }
 
@@ -116,8 +120,10 @@ export class Packs {
     try {
       for (let index = 0; index < route.length; index++) {
         const pack = route[index]!;
-        job.state = progressFor(pack, index + 1, route.length);
-        this.emit(autoTabId);
+        if (index > 0) {
+          job.state = progressFor(pack, index + 1, route.length);
+          this.emit(autoTabId);
+        }
         const buffers = await download(pack, job, () => this.emit(autoTabId));
         job.controller.signal.throwIfAborted();
         job.state.saving = true;
